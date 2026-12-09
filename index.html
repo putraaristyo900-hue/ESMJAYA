@@ -111,15 +111,63 @@ table.lt2{width:100%;border-collapse:collapse}table.lt2 th{background:#0b1f9a;co
 #lnt{position:absolute;display:none;pointer-events:none;background:var(--card);border:1px solid var(--bd);border-radius:10px;padding:8px 11px;font-size:12px;line-height:1.55;box-shadow:0 6px 18px #0b1f4d33;z-index:3;white-space:nowrap}#lnt i{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:6px}
 </style><link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🎪</text></svg>">
 <script>
-/* Adapter untuk GitHub Pages: pengganti database & unduhan Claude. Data disimpan di localStorage browser. */
+/* ===== Sinkronisasi Google Sheets (Apps Script) - menggantikan adapter localStorage ===== */
+const GAS_URL='https://script.google.com/macros/s/AKfycbz9tQu0_hZmne7LBrAxl1zCPoa_mSVjClvTylyeY5GRXfEz8FfZUPUrTUsCoDzgAje_/exec';          // contoh: https://script.google.com/macros/s/AKfy.../exec
+const GAS_TOKEN='ESMJAYA';   // harus sama dengan TOKEN di Code.gs
+const POLL_FG=5000, POLL_BG=30000;                  // jeda tarik data (tab aktif / di latar), milidetik
 if(typeof claude==='undefined'){window.claude={use:async n=>{
  if(n==='downloads')return{save:async({filename,data})=>{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([data]));a.download=filename;document.body.appendChild(a);a.click();a.remove()}};
  if(n!=='db')return null;
- const L={},K=c=>'esm:'+c,rd=c=>{try{return JSON.parse(localStorage.getItem(K(c))||'{}')}catch(e){return{}}},wr=(c,o)=>{localStorage.setItem(K(c),JSON.stringify(o));fire(c)},
- fire=c=>{const o=rd(c);(L[c]||[]).forEach(f=>f({docs:Object.entries(o).map(([id,d])=>({id,data:()=>d}))}))};
- addEventListener('storage',e=>{if(e.key&&e.key.startsWith('esm:'))fire(e.key.slice(4))});
- return{collection:c=>({onSnapshot:(f)=>{(L[c]=L[c]||[]).push(f);setTimeout(()=>fire(c),0);return()=>{L[c]=L[c].filter(x=>x!==f)}},
-  doc:id=>({set:async d=>{const o=rd(c);o[id]=d;wr(c,o)},delete:async()=>{const o=rd(c);delete o[id];wr(c,o)}})})}}}}
+ if(window.__ESMDB)return window.__ESMDB;
+ const L={},D={},LK=c=>'esm:'+c,QK='esm:_q',SK='esm:_since';
+ let since=+localStorage.getItem(SK)||0,q=[],busy=0,first=1,okOnce=0;
+ try{q=JSON.parse(localStorage.getItem(QK)||'[]')}catch(e){}
+ const lsGet=c=>{try{return JSON.parse(localStorage.getItem(LK(c))||'{}')}catch(e){return{}}};
+ const lsSet=c=>{try{localStorage.setItem(LK(c),JSON.stringify(D[c]||{}))}catch(e){}};
+ const saveQ=()=>{try{localStorage.setItem(QK,JSON.stringify(q))}catch(e){}};
+ const fire=c=>{const o=D[c]||{};(L[c]||[]).forEach(f=>f({docs:Object.entries(o).map(([id,d])=>({id,data:()=>d}))}))};
+ const dat=c=>D[c]||(D[c]=lsGet(c));
+ const ping=()=>{try{document.documentElement.dataset.sync=navigator.onLine?'on':'off'}catch(e){}};
+ async function push(){
+  if(busy||!q.length)return;busy=1;const ops=q.slice();
+  try{
+   const r=await fetch(GAS_URL,{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify({token:GAS_TOKEN,ops})});
+   const j=await r.json();if(!j.ok)throw new Error(j.err||'gagal');
+   q=q.slice(ops.length);saveQ();if(j.now>since){since=j.now;localStorage.setItem(SK,since)}
+  }catch(e){setTimeout(push,6000)}
+  busy=0;if(q.length&&!busy)setTimeout(push,300);
+ }
+ const enq=op=>{q=q.filter(x=>!(x.c===op.c&&x.id===op.id));q.push(op);saveQ();push()};
+ async function pull(){
+  try{
+   const r=await fetch(GAS_URL+'?token='+encodeURIComponent(GAS_TOKEN)+'&since='+since+'&_='+Date.now());
+   const j=await r.json();if(!j.ok)throw new Error(j.err||'gagal');
+   okOnce=1;const ch=new Set();
+   (j.rows||[]).forEach(w=>{
+    if(q.some(x=>x.c===w.c&&x.id===w.id))return;      // perubahan lokal yang belum terkirim menang
+    const o=dat(w.c);
+    if(w.del){if(w.id in o){delete o[w.id];ch.add(w.c)}}
+    else{let d;try{d=JSON.parse(w.d)}catch(e){return}if(JSON.stringify(o[w.id])!==w.d){o[w.id]=d;ch.add(w.c)}}
+   });
+   if(j.now>since){since=j.now;localStorage.setItem(SK,since)}
+   ch.forEach(c=>{lsSet(c);fire(c)});
+  }catch(e){}
+  if(first){first=0;Object.keys(L).forEach(fire)}   // buka aplikasi walau offline (pakai cache lokal)
+  ping();
+ }
+ const loop=()=>{pull();setTimeout(loop,document.visibilityState==='visible'?POLL_FG:POLL_BG)};
+ document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')pull()});
+ addEventListener('online',()=>{push();pull()});addEventListener('focus',pull);
+ if(GAS_URL.indexOf('PASTE_')===0){console.warn('GAS_URL belum diisi: data hanya tersimpan di browser ini.')}
+ window.__ESMDB={collection:c=>({
+  onSnapshot:(f)=>{(L[c]=L[c]||[]).push(f);dat(c);if(!window.__esmStarted){window.__esmStarted=1;setTimeout(loop,0)}else if(!first)setTimeout(()=>fire(c),0);return()=>{L[c]=L[c].filter(x=>x!==f)}},
+  doc:id=>({
+   set:async d=>{dat(c)[id]=JSON.parse(JSON.stringify(d));lsSet(c);fire(c);enq({op:'set',c,id,d:JSON.stringify(d)})},
+   delete:async()=>{delete dat(c)[id];lsSet(c);fire(c);enq({op:'del',c,id})}
+  })})};
+ if(q.length)setTimeout(push,1500);
+ return window.__ESMDB;
+}}}
 </script>
 </head><body>
 <div id="mtop"><div class="lg" role="img" aria-label="Event Support Makassar"></div></div><div id="bn"></div><div id="dw"></div><div id="gate"></div><aside id="sb"></aside><main id="mn"></main><div id="m"></div><div id="t"></div>
